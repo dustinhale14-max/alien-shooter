@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Galaxy Shooting</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: manipulation;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #070312;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      color: #fff;
+    }
+
+    #home-wrapper {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      max-width: 480px;
+      max-height: 900px;
+      background: #12062b;
+      box-shadow: 0 0 50px rgba(120, 45, 255, 0.35), inset 0 0 25px rgba(255, 255, 255, 0.05);
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    @media (min-width: 500px) {
+      #home-wrapper {
+        height: 94vh;
+        border-radius: 18px;
+        border: 1px solid rgba(175, 120, 255, 0.25);
+      }
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    #home-ui {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 68px 24px 86px;
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    #game-title {
+      font-size: clamp(32px, 8vw, 44px);
+      font-weight: 500;
+      letter-spacing: 0.4px;
+      color: #ffffff;
+      text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
+      opacity: 0;
+      transform: translateY(-10px);
+      transition: opacity 0.55s ease, transform 0.55s ease;
+    }
+
+    #game-title.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    #tap-prompt {
+      font-size: clamp(22px, 6vw, 30px);
+      font-weight: 400;
+      letter-spacing: 0.3px;
+      color: #ffffff;
+      text-shadow: 0 2px 14px rgba(0, 0, 0, 0.75);
+      opacity: 0;
+      transition: opacity 0.6s ease;
+    }
+
+    #tap-prompt.visible {
+      opacity: 1;
+      animation: tapPulse 1.6s ease-in-out infinite;
+    }
+
+    @keyframes tapPulse {
+      0%, 100% {
+        opacity: 1;
+        transform: scale(1);
+      }
+      50% {
+        opacity: 0.68;
+        transform: scale(0.97);
+      }
+    }
+
+    #fade-out {
+      position: absolute;
+      inset: 0;
+      background: #070312;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease;
+      z-index: 20;
+    }
+
+    #fade-out.active {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <div id="home-wrapper" role="button" tabindex="0" aria-label="Tap anywhere to play">
+    <canvas id="homeCanvas"></canvas>
+
+    <div id="home-ui">
+      <h1 id="game-title">Galaxy Shooting</h1>
+      <div id="tap-prompt">(Tap to play)</div>
+    </div>
+
+    <div id="fade-out"></div>
+  </div>
+
+  <script>
+    (() => {
+      const wrapper = document.getElementById('home-wrapper');
+      const canvas = document.getElementById('homeCanvas');
+      const ctx = canvas.getContext('2d');
+      const titleEl = document.getElementById('game-title');
+      const tapPromptEl = document.getElementById('tap-prompt');
+      const fadeOutEl = document.getElementById('fade-out');
+
+      let width = 420;
+      let height = 760;
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let navigating = false;
+      let elapsed = 0;
+
+      function resize() {
+        const rect = wrapper.getBoundingClientRect();
+        width = Math.max(300, rect.width);
+        height = Math.max(500, rect.height);
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      window.addEventListener('resize', resize);
+
+      // Nebula clouds & starfield
+      const clouds = [
+        { rx: 0.25, ry: 0.22, rad: 165, hue: '125, 45, 220', alpha: 0.24, driftX: 10, driftY: 8 },
+        { rx: 0.72, ry: 0.34, rad: 195, hue: '65, 90, 235', alpha: 0.22, driftX: -8, driftY: 11 },
+        { rx: 0.62, ry: 0.56, rad: 210, hue: '140, 50, 215', alpha: 0.25, driftX: 9, driftY: -7 },
+        { rx: 0.32, ry: 0.74, rad: 185, hue: '55, 120, 225', alpha: 0.2, driftX: -11, driftY: 9 },
+        { rx: 0.78, ry: 0.84, rad: 160, hue: '165, 55, 195', alpha: 0.18, driftX: 7, driftY: -8 }
+      ];
+
+      let stars = [];
+      function initStars() {
+        stars = [];
+        for (let i = 0; i < 110; i++) {
+          const bright = i < 18;
+          stars.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            r: bright ? 1.5 + Math.random() * 1.4 : 0.6 + Math.random() * 1.1,
+            speed: bright ? 34 + Math.random() * 28 : 12 + Math.random() * 20,
+            twinkle: Math.random() * Math.PI * 2,
+            color: bright ? '#ffffff' : (Math.random() > 0.5 ? '#c7d8ff' : '#e2beff')
+          });
+        }
+      }
+
+      // Timed entrance matching the video sequence
+      setTimeout(() => titleEl.classList.add('visible'), 150);
+      setTimeout(() => tapPromptEl.classList.add('visible'), 1350);
+
+      function goToLevelScreen() {
+        if (navigating) return;
+        navigating = true;
+        fadeOutEl.classList.add('active');
+        setTimeout(() => {
+          window.location.href = 'level.html';
+        }, 180);
+      }
+
+      wrapper.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        goToLevelScreen();
+      });
+
+      wrapper.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          goToLevelScreen();
+        }
+      });
+
+      function update(dt) {
+        elapsed += dt;
+        for (const s of stars) {
+          s.y += s.speed * dt;
+          s.twinkle += dt * 3.2;
+          if (s.y > height + 6) {
+            s.y = -6;
+            s.x = Math.random() * width;
+          }
+        }
+      }
+
+      function drawBackground() {
+        const bgGrad = ctx.createLinearGradient(0, 0, width * 0.25, height);
+        bgGrad.addColorStop(0, '#0a071d');
+        bgGrad.addColorStop(0.45, '#190e3d');
+        bgGrad.addColorStop(0.8, '#0f1638');
+        bgGrad.addColorStop(1, '#080517');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, width, height);
+
+        for (const c of clouds) {
+          const cx = width * c.rx + Math.sin(elapsed * 0.45 + c.rad) * c.driftX;
+          const cy = height * c.ry + Math.cos(elapsed * 0.38 + c.rad) * c.driftY;
+          const ng = ctx.createRadialGradient(cx, cy, 12, cx, cy, c.rad);
+          ng.addColorStop(0, `rgba(${c.hue}, ${c.alpha})`);
+          ng.addColorStop(0.55, `rgba(${c.hue}, ${c.alpha * 0.42})`);
+          ng.addColorStop(1, `rgba(${c.hue}, 0)`);
+          ctx.fillStyle = ng;
+          ctx.beginPath();
+          ctx.arc(cx, cy, c.rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        for (const s of stars) {
+          const pulse = 0.45 + 0.55 * Math.sin(s.twinkle);
+          ctx.globalAlpha = Math.max(0.15, pulse);
+          ctx.fillStyle = s.color;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      function drawHeroShip() {
+        // Ship scales in smoothly after ~0.4s, then gently hovers
+        const enterProgress = Math.min(1, Math.max(0, (elapsed - 0.35) / 0.45));
+        const eased = 1 - Math.pow(1 - enterProgress, 3);
+        if (eased <= 0) return;
+
+        const hoverY = Math.sin(elapsed * 2.4) * 5;
+        const cx = width * 0.5;
+        const cy = height * 0.47 + hoverY;
+        const scale = Math.min(width, height) / 420 * (0.65 + 0.35 * eased);
+
+        ctx.save();
+        ctx.globalAlpha = eased;
+        ctx.translate(cx, cy);
+        ctx.scale(scale, scale);
+
+        // Thruster flame (cyan/teal tip fading to bright white near hull)
+        const flameStretch = 1 + Math.sin(elapsed * 18) * 0.08;
+        const flameGrad = ctx.createLinearGradient(0, 36, 0, 88 * flameStretch);
+        flameGrad.addColorStop(0, '#ffffff');
+        flameGrad.addColorStop(0.55, '#c8f9ff');
+        flameGrad.addColorStop(1, '#49c5d6');
+
+        ctx.fillStyle = flameGrad;
+        ctx.beginPath();
+        ctx.moveTo(-16, 36);
+        ctx.lineTo(16, 36);
+        ctx.lineTo(0, 88 * flameStretch);
+        ctx.closePath();
+        ctx.fill();
+
+        // Main delta wings (royal blue)
+        ctx.fillStyle = '#2563d8';
+        ctx.beginPath();
+        ctx.moveTo(0, -66);
+        ctx.lineTo(66, 26);
+        ctx.lineTo(34, 42);
+        ctx.lineTo(0, 26);
+        ctx.lineTo(-34, 42);
+        ctx.lineTo(-66, 26);
+        ctx.closePath();
+        ctx.fill();
+
+        // Inner light-blue chevron
+        ctx.fillStyle = '#79c2ea';
+        ctx.beginPath();
+        ctx.moveTo(0, -64);
+        ctx.lineTo(22, 16);
+        ctx.lineTo(0, 4);
+        ctx.lineTo(-22, 16);
+        ctx.closePath();
+        ctx.fill();
+
+        // Center golden cockpit / core
+        ctx.fillStyle = '#f8c31c';
+        ctx.beginPath();
+        ctx.ellipse(0, -6, 13, 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+      function render() {
+        drawBackground();
+        drawHeroShip();
+      }
+
+      let lastTime = performance.now();
+      function loop(now) {
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+        update(dt);
+        render();
+        requestAnimationFrame(loop);
+      }
+
+      resize();
+      initStars();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
