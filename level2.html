@@ -364,7 +364,7 @@
         <div class="tag">LEVEL 2 • DEEP NEBULA</div>
         <h1>SKY SHOOTER</h1>
         <div class="rule-box">
-          🎯 <strong>CENTER &amp; PURPLE BULLET RULE:</strong> Your plane takes damage when hit by an enemy's <strong>CENTER BULLET</strong> or a <strong>PURPLE BULLET</strong>!
+          🎯 <strong>CRASH &amp; BULLET RULE:</strong> Crashing into <strong>ANY ENEMY</strong> or getting hit by a <strong>CENTER</strong> or <strong>PURPLE BULLET</strong> hurts you!
         </div>
         <ul class="tips">
           <li><span>Move:</span> Slide finger / drag anywhere or use WASD / Arrows.</li>
@@ -381,7 +381,7 @@
         <div class="tag">PAUSED</div>
         <h1>MISSION ON HOLD</h1>
         <p style="font-size:13px; color:#d6c5ff; margin: 12px 0 18px;">
-          Watch out for enemy <strong>center bullets</strong> and <strong>purple bullets</strong>!
+          Avoid crashing into enemies and watch out for <strong>center</strong> &amp; <strong>purple bullets</strong>!
         </p>
         <button class="btn-primary" id="btn-resume">Resume</button>
       </div>
@@ -521,11 +521,15 @@
 
       // Game State (3 waves, no boss)
       const TOTAL_WAVES = 3;
+      const VOLLEY_INTERVAL = 5.0; // Every wave: random 1 or 3 random enemies shoot, then 5s cooldown
       let state = 'start'; // 'start' | 'playing' | 'paused' | 'victory' | 'gameover'
       let wave = 1;
       let wavesClearedCount = 0;
       let waveCleared = false;
       let waveTransitionTimer = 0;
+      let waveElapsed = 0;
+      let waveReinforcementsSpawned = false;
+      let volleyTimer = 1.6;
       let bannerTimeoutId = null;
       let score = 0;
       let gold = 0;
@@ -596,6 +600,325 @@
         goldValEl.textContent = gold;
       }
 
+      function createEnemy({
+        kind = 'purple',
+        x,
+        y,
+        targetX,
+        targetY,
+        scale = 1,
+        hp,
+        points,
+        goldDrop,
+        behavior = 'hover',
+        phase = 0,
+        patrolSpan = 26,
+        patrolSpeed = 1.4,
+        diveCooldown = 3.2
+      }) {
+        const baseRadius = kind === 'white' ? 19 : kind === 'gray' ? 18 : kind === 'red' ? 17 : 15;
+        const r = Math.round(baseRadius * scale);
+        const maxHp = hp ?? (kind === 'gray' ? 42 : kind === 'white' ? 36 : kind === 'red' ? 30 : 22);
+        return {
+          kind,
+          x,
+          y,
+          targetX,
+          targetY,
+          r,
+          scale,
+          hp: maxHp,
+          maxHp,
+          behavior,
+          phase,
+          patrolSpan,
+          patrolSpeed,
+          diveTimer: diveCooldown + Math.random() * 1.4,
+          diving: false,
+          diveDirX: 0,
+          points: points ?? (kind === 'gray' ? 180 : kind === 'white' ? 150 : kind === 'red' ? 120 : 90),
+          goldDrop: goldDrop ?? (kind === 'gray' ? 18 : kind === 'white' ? 15 : kind === 'red' ? 12 : 8)
+        };
+      }
+
+      // Wave 1:
+      // Initial: center (6 purple enemies), pretty left (5 purple enemies), pretty right (5 purple enemies)
+      // After 0.5s: very left (top 2 purple enemies + 1 white enemy below them),
+      //             very right (top 2 purple enemies + 1 white enemy below them)
+      function spawnWave1Initial() {
+        const centerX = width * 0.5;
+        const prettyLeftX = width * 0.29;
+        const prettyRightX = width * 0.71;
+
+        // Center: 6 purple enemies (2 columns x 3 rows)
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 2; c++) {
+            const tx = centerX + (c === 0 ? -19 : 19);
+            const ty = 104 + r * 38;
+            enemies.push(createEnemy({
+              kind: 'purple',
+              x: tx,
+              y: -36 - r * 28,
+              targetX: tx,
+              targetY: ty,
+              scale: 0.92,
+              behavior: 'hover',
+              phase: r * 0.8 + c * 0.6
+            }));
+          }
+        }
+
+        // Pretty left: 5 purple enemies (staggered cluster)
+        const leftOffsets = [
+          [-16, 0], [16, 0],
+          [-16, 36], [16, 36],
+          [0, 72]
+        ];
+        leftOffsets.forEach(([ox, oy], idx) => {
+          const tx = prettyLeftX + ox;
+          const ty = 114 + oy;
+          enemies.push(createEnemy({
+            kind: 'purple',
+            x: tx - 45,
+            y: -40 - idx * 24,
+            targetX: tx,
+            targetY: ty,
+            scale: 0.92,
+            behavior: 'hover',
+            phase: idx * 0.7
+          }));
+        });
+
+        // Pretty right: 5 purple enemies (staggered cluster)
+        const rightOffsets = [
+          [-16, 0], [16, 0],
+          [-16, 36], [16, 36],
+          [0, 72]
+        ];
+        rightOffsets.forEach(([ox, oy], idx) => {
+          const tx = prettyRightX + ox;
+          const ty = 114 + oy;
+          enemies.push(createEnemy({
+            kind: 'purple',
+            x: tx + 45,
+            y: -40 - idx * 24,
+            targetX: tx,
+            targetY: ty,
+            scale: 0.92,
+            behavior: 'hover',
+            phase: idx * 0.7 + 0.4
+          }));
+        });
+      }
+
+      function spawnWave1FlankReinforcements() {
+        const veryLeftX = Math.max(28, width * 0.085);
+        const veryRightX = Math.min(width - 28, width * 0.915);
+        const topY = 102;
+        const secondY = 140;
+        const whiteY = 182;
+
+        // Very left: top 2 purple enemies + white enemy on bottom of them
+        enemies.push(createEnemy({
+          kind: 'purple',
+          x: -24,
+          y: topY,
+          targetX: veryLeftX,
+          targetY: topY,
+          scale: 0.95,
+          behavior: 'flank_weave',
+          phase: 0
+        }));
+        enemies.push(createEnemy({
+          kind: 'purple',
+          x: -24,
+          y: secondY,
+          targetX: veryLeftX,
+          targetY: secondY,
+          scale: 0.95,
+          behavior: 'flank_weave',
+          phase: 0.5
+        }));
+        enemies.push(createEnemy({
+          kind: 'white',
+          x: -28,
+          y: whiteY,
+          targetX: veryLeftX,
+          targetY: whiteY,
+          scale: 1.15,
+          behavior: 'flank_weave',
+          phase: 1.0
+        }));
+
+        // Very right: top 2 purple enemies + white enemy on bottom of them
+        enemies.push(createEnemy({
+          kind: 'purple',
+          x: width + 24,
+          y: topY,
+          targetX: veryRightX,
+          targetY: topY,
+          scale: 0.95,
+          behavior: 'flank_weave',
+          phase: Math.PI
+        }));
+        enemies.push(createEnemy({
+          kind: 'purple',
+          x: width + 24,
+          y: secondY,
+          targetX: veryRightX,
+          targetY: secondY,
+          scale: 0.95,
+          behavior: 'flank_weave',
+          phase: Math.PI + 0.5
+        }));
+        enemies.push(createEnemy({
+          kind: 'white',
+          x: width + 28,
+          y: whiteY,
+          targetX: veryRightX,
+          targetY: whiteY,
+          scale: 1.15,
+          behavior: 'flank_weave',
+          phase: Math.PI + 1.0
+        }));
+      }
+
+      // Wave 2: Red and purple enemies form a V/chevron spot formation and patrol/weave
+      function spawnWave2Formation() {
+        const cx = width * 0.5;
+        const baseY = 104;
+        // 5 red enemies along the V arms + 6 purple enemies nested inside/along the formation
+        const slots = [
+          { kind: 'red', ox: -116, oy: 0, scale: 1.04, behavior: 'v_patrol' },
+          { kind: 'red', ox: -58, oy: 24, scale: 1.04, behavior: 'v_patrol' },
+          { kind: 'red', ox: 0, oy: 48, scale: 1.08, behavior: 'v_patrol' },
+          { kind: 'red', ox: 58, oy: 24, scale: 1.04, behavior: 'v_patrol' },
+          { kind: 'red', ox: 116, oy: 0, scale: 1.04, behavior: 'v_patrol' },
+
+          { kind: 'purple', ox: -88, oy: 36, scale: 0.94, behavior: 'v_patrol' },
+          { kind: 'purple', ox: -30, oy: 62, scale: 0.94, behavior: 'v_patrol' },
+          { kind: 'purple', ox: 30, oy: 62, scale: 0.94, behavior: 'v_patrol' },
+          { kind: 'purple', ox: 88, oy: 36, scale: 0.94, behavior: 'v_patrol' },
+          { kind: 'purple', ox: -44, oy: 12, scale: 0.9, behavior: 'v_patrol' },
+          { kind: 'purple', ox: 44, oy: 12, scale: 0.9, behavior: 'v_patrol' }
+        ];
+
+        slots.forEach((s, idx) => {
+          const tx = Math.max(32, Math.min(width - 32, cx + s.ox * (width / 420)));
+          const ty = baseY + s.oy;
+          enemies.push(createEnemy({
+            kind: s.kind,
+            x: tx + (idx % 2 === 0 ? -70 : 70),
+            y: -45 - idx * 22,
+            targetX: tx,
+            targetY: ty,
+            scale: s.scale,
+            behavior: s.behavior,
+            phase: idx * 0.55,
+            patrolSpan: 22,
+            patrolSpeed: 1.5
+          }));
+        });
+      }
+
+      // Wave 3: Includes gray enemies, purple/red escorts, sweeping formation & periodic swoop/dive behavior
+      function spawnWave3Formation() {
+        const cx = width * 0.5;
+        const graySpots = [
+          { ox: -105, oy: 104, scale: 1.16 },
+          { ox: 0, oy: 96, scale: 1.2 },
+          { ox: 105, oy: 104, scale: 1.16 },
+          { ox: -54, oy: 146, scale: 1.12 },
+          { ox: 54, oy: 146, scale: 1.12 }
+        ];
+
+        graySpots.forEach((g, idx) => {
+          const tx = Math.max(36, Math.min(width - 36, cx + g.ox * (width / 420)));
+          const ty = g.oy;
+          enemies.push(createEnemy({
+            kind: 'gray',
+            x: tx,
+            y: -50 - idx * 28,
+            targetX: tx,
+            targetY: ty,
+            scale: g.scale,
+            behavior: 'gray_sweep_dive',
+            phase: idx * 0.85,
+            patrolSpan: 28,
+            patrolSpeed: 1.65,
+            diveCooldown: 2.8 + idx * 0.5
+          }));
+        });
+
+        const wingSpots = [
+          { kind: 'red', ox: -145, oy: 122, scale: 1.0 },
+          { kind: 'red', ox: 145, oy: 122, scale: 1.0 },
+          { kind: 'purple', ox: -115, oy: 156, scale: 0.95 },
+          { kind: 'purple', ox: 115, oy: 156, scale: 0.95 },
+          { kind: 'purple', ox: 0, oy: 150, scale: 0.95 }
+        ];
+
+        wingSpots.forEach((w, idx) => {
+          const tx = Math.max(30, Math.min(width - 30, cx + w.ox * (width / 420)));
+          const ty = w.oy;
+          enemies.push(createEnemy({
+            kind: w.kind,
+            x: tx + (idx % 2 === 0 ? -85 : 85),
+            y: -45 - idx * 20,
+            targetX: tx,
+            targetY: ty,
+            scale: w.scale,
+            behavior: 'gray_sweep_dive',
+            phase: idx * 0.7 + 1.2,
+            patrolSpan: 24,
+            patrolSpeed: 1.65,
+            diveCooldown: 3.6 + idx * 0.45
+          }));
+        });
+      }
+
+      function spawnWave(waveNum) {
+        enemies = [];
+        waveCleared = false;
+        waveElapsed = 0;
+        waveReinforcementsSpawned = false;
+        volleyTimer = 1.4;
+
+        if (waveNum === 1) {
+          spawnWave1Initial();
+        } else if (waveNum === 2) {
+          spawnWave2Formation();
+        } else {
+          spawnWave3Formation();
+        }
+        updateHUD();
+      }
+
+      function fireVolleyFromRandomEnemies() {
+        const shooters = enemies.filter((e) => e.y > 35 && e.y < height * 0.65);
+        if (shooters.length === 0) return;
+
+        const desiredCount = Math.random() < 0.5 ? 1 : 3;
+        const pool = [...shooters];
+        const count = Math.min(desiredCount, pool.length);
+
+        for (let i = 0; i < count; i++) {
+          const pickIdx = Math.floor(Math.random() * pool.length);
+          const shooter = pool.splice(pickIdx, 1)[0];
+          const isPurple = shooter.kind === 'purple' || shooter.kind === 'gray';
+          const speed = 200 + wave * 15;
+          enemyBullets.push({
+            x: shooter.x,
+            y: shooter.y + shooter.r,
+            vx: 0,
+            vy: speed,
+            r: isPurple ? 7 : 8,
+            isCenter: !isPurple,
+            isPurple
+          });
+        }
+      }
+
       function resetGame() {
         if (bannerTimeoutId) {
           clearTimeout(bannerTimeoutId);
@@ -608,6 +931,9 @@
         wave = 1;
         waveCleared = false;
         waveTransitionTimer = 0;
+        waveElapsed = 0;
+        waveReinforcementsSpawned = false;
+        volleyTimer = 1.4;
         screenShake = 0;
 
         playerBullets = [];
@@ -627,59 +953,13 @@
         player.shieldTimer = 0;
 
         spawnWave(1);
-        showBanner('MISSION START', 1.2);
+        showBanner('MISSION START', 1.15);
         bannerTimeoutId = setTimeout(() => {
           if (state === 'playing' && wave === 1) {
-            showBanner('WAVE 1/3', 1.3);
+            showBanner('WAVE 1/3', 1.25);
           }
-        }, 1250);
+        }, 1200);
         updateHUD();
-      }
-
-      function spawnWave(waveNum) {
-        enemies = [];
-        waveCleared = false;
-
-        const cols = Math.min(6, 5 + (waveNum === 2 ? 1 : 0));
-        const rows = waveNum === 3 ? 4 : 3;
-        const marginX = 42;
-        const usableW = width - marginX * 2;
-        const gapX = usableW / Math.max(1, cols - 1);
-
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            const targetX = cols === 1 ? width * 0.5 : marginX + c * gapX;
-            const targetY = 100 + r * 48;
-            const isHeavy = r === 0 || (waveNum === 3 && r === 1);
-            enemies.push({
-              x: targetX + (c % 2 === 0 ? -100 : 100),
-              y: -45 - r * 45,
-              targetX,
-              targetY,
-              r: isHeavy ? 20 : 16,
-              hp: (isHeavy ? 42 : 22) + waveNum * 6,
-              maxHp: (isHeavy ? 42 : 22) + waveNum * 6,
-              type: isHeavy ? 'wing' : 'scout',
-              phase: c * 0.65 + r * 1.05,
-              fireTimer: 0.9 + Math.random() * 1.6,
-              points: isHeavy ? 170 : 95,
-              goldDrop: isHeavy ? 18 : 10
-            });
-          }
-        }
-        updateHUD();
-      }
-
-      function fireEnemyBullet(originX, originY, speed, isCenter = true, isPurple = false) {
-        enemyBullets.push({
-          x: originX,
-          y: originY,
-          vx: 0,
-          vy: speed,
-          r: isCenter ? 8 : 6,
-          isCenter,
-          isPurple
-        });
       }
 
       function addExplosion(x, y, colors, count = 16, scale = 1) {
@@ -815,6 +1095,51 @@
         endScreen.classList.remove('hidden');
       }
 
+      function updateEnemyBehavior(e, dt) {
+        e.phase += dt * e.patrolSpeed;
+
+        if (e.behavior === 'hover') {
+          const desiredX = e.targetX + Math.sin(e.phase) * 12;
+          const desiredY = e.targetY + Math.cos(e.phase * 0.8) * 5;
+          e.x += (desiredX - e.x) * Math.min(1, dt * 4.5);
+          e.y += (desiredY - e.y) * Math.min(1, dt * 4.5);
+        } else if (e.behavior === 'flank_weave') {
+          const desiredX = e.targetX + Math.sin(e.phase * 1.15) * 10;
+          const desiredY = e.targetY + Math.sin(e.phase * 1.6) * 16;
+          e.x += (desiredX - e.x) * Math.min(1, dt * 4.2);
+          e.y += (desiredY - e.y) * Math.min(1, dt * 4.2);
+        } else if (e.behavior === 'v_patrol') {
+          const desiredX = e.targetX + Math.sin(e.phase) * e.patrolSpan;
+          const desiredY = e.targetY + Math.cos(e.phase * 2) * 8;
+          e.x += (desiredX - e.x) * Math.min(1, dt * 4.5);
+          e.y += (desiredY - e.y) * Math.min(1, dt * 4.5);
+        } else if (e.behavior === 'gray_sweep_dive') {
+          if (!e.diving) {
+            const desiredX = e.targetX + Math.sin(e.phase) * e.patrolSpan;
+            const desiredY = e.targetY + Math.sin(e.phase * 1.5) * 10;
+            e.x += (desiredX - e.x) * Math.min(1, dt * 4.5);
+            e.y += (desiredY - e.y) * Math.min(1, dt * 4.5);
+
+            e.diveTimer -= dt;
+            if (e.diveTimer <= 0 && e.y > 50 && enemies.length <= 7) {
+              e.diving = true;
+              e.diveDirX = (player.x - e.x) * 0.85;
+            }
+          } else {
+            e.x += e.diveDirX * dt;
+            e.y += (e.kind === 'gray' ? 195 : 225) * dt;
+            e.x = Math.max(24, Math.min(width - 24, e.x));
+
+            if (e.y > height + 30) {
+              e.diving = false;
+              e.y = -32;
+              e.x = e.targetX;
+              e.diveTimer = 3.6 + Math.random() * 1.6;
+            }
+          }
+        }
+      }
+
       function update(dt) {
         for (const n of nebulae) {
           n.y += n.speed * dt;
@@ -851,6 +1176,19 @@
         if (player.rapidTimer > 0) player.rapidTimer = Math.max(0, player.rapidTimer - dt);
         if (player.shieldTimer > 0) player.shieldTimer = Math.max(0, player.shieldTimer - dt);
 
+        waveElapsed += dt;
+        if (wave === 1 && !waveReinforcementsSpawned && waveElapsed >= 0.5) {
+          waveReinforcementsSpawned = true;
+          spawnWave1FlankReinforcements();
+        }
+
+        // Every wave: random 1 or 3 random enemies shoot a bullet, then 5s cooldown
+        volleyTimer -= dt;
+        if (volleyTimer <= 0) {
+          fireVolleyFromRandomEnemies();
+          volleyTimer = VOLLEY_INTERVAL;
+        }
+
         const moveSpeed = 315;
         let dx = 0;
         let dy = 0;
@@ -885,39 +1223,41 @@
 
         for (let i = enemies.length - 1; i >= 0; i--) {
           const e = enemies[i];
-          e.phase += dt * 2.4;
-          e.x += (e.targetX + Math.sin(e.phase) * 16 - e.x) * Math.min(1, dt * 4.5);
-          e.y += (e.targetY - e.y) * Math.min(1, dt * 4.5);
-
-          e.fireTimer -= dt;
-          if (e.fireTimer <= 0 && e.y > 40) {
-            const shootPurple = e.type === 'wing';
-            fireEnemyBullet(e.x, e.y + e.r, 195 + wave * 14, !shootPurple, shootPurple);
-            e.fireTimer = e.type === 'wing'
-              ? Math.max(1.35, 2.4 - wave * 0.2)
-              : Math.max(1.55, 2.8 - wave * 0.2);
-          }
+          updateEnemyBehavior(e, dt);
 
           let destroyed = false;
-          for (let j = playerBullets.length - 1; j >= 0; j--) {
-            const pb = playerBullets[j];
-            if (Math.hypot(pb.x - e.x, pb.y - e.y) < e.r + pb.r) {
-              e.hp -= pb.dmg;
-              playerBullets.splice(j, 1);
-              addExplosion(pb.x, pb.y, ['#ffffff', '#ffd54f'], 4, 0.55);
 
-              if (e.hp <= 0) {
-                destroyed = true;
-                kills += 1;
-                score += e.points;
-                gold += e.goldDrop;
-                sfxExplosion(false);
-                addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7', '#a29bfe'], 18, 1);
-                if (Math.random() < 0.3) {
-                  spawnPickup(e.x, e.y);
+          // Crashing into any enemy hurts the player
+          if (Math.hypot(e.x - player.x, e.y - player.y) < player.r * 0.72 + e.r) {
+            const hadShield = player.shieldTimer > 0;
+            damagePlayer('CRASH HIT!');
+            if (player.invulnTimer > 1.2 || hadShield) {
+              destroyed = true;
+              addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7'], 16, 0.9);
+            }
+          }
+
+          if (!destroyed) {
+            for (let j = playerBullets.length - 1; j >= 0; j--) {
+              const pb = playerBullets[j];
+              if (Math.hypot(pb.x - e.x, pb.y - e.y) < e.r + pb.r) {
+                e.hp -= pb.dmg;
+                playerBullets.splice(j, 1);
+                addExplosion(pb.x, pb.y, ['#ffffff', '#ffd54f'], 4, 0.55);
+
+                if (e.hp <= 0) {
+                  destroyed = true;
+                  kills += 1;
+                  score += e.points;
+                  gold += e.goldDrop;
+                  sfxExplosion(false);
+                  addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7', '#a29bfe'], 18, e.scale);
+                  if (Math.random() < 0.3) {
+                    spawnPickup(e.x, e.y);
+                  }
+                  updateHUD();
+                  break;
                 }
-                updateHUD();
-                break;
               }
             }
           }
@@ -1123,30 +1463,88 @@
       function drawEnemy(e) {
         ctx.save();
         ctx.translate(e.x, e.y);
+        ctx.scale(e.scale, e.scale);
 
-        const isWing = e.type === 'wing';
-        ctx.fillStyle = isWing ? '#9b59b6' : '#e84393';
-        ctx.beginPath();
-        ctx.moveTo(0, e.r);
-        ctx.lineTo(e.r + 6, -e.r * 0.4);
-        ctx.lineTo(e.r * 0.45, -e.r);
-        ctx.lineTo(0, -e.r * 0.45);
-        ctx.lineTo(-e.r * 0.45, -e.r);
-        ctx.lineTo(-e.r - 6, -e.r * 0.4);
-        ctx.closePath();
-        ctx.fill();
+        const baseR = 16;
+        if (e.kind === 'white') {
+          ctx.fillStyle = '#f1f5f9';
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(0, baseR + 4);
+          ctx.lineTo(baseR + 8, -baseR * 0.3);
+          ctx.lineTo(baseR * 0.5, -baseR - 2);
+          ctx.lineTo(0, -baseR * 0.4);
+          ctx.lineTo(-baseR * 0.5, -baseR - 2);
+          ctx.lineTo(-baseR - 8, -baseR * 0.3);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
 
-        ctx.fillStyle = '#ffd54f';
-        ctx.beginPath();
-        ctx.arc(0, 1, 4, 0, Math.PI * 2);
-        ctx.fill();
+          ctx.fillStyle = '#38bdf8';
+          ctx.beginPath();
+          ctx.arc(0, 1, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (e.kind === 'gray') {
+          ctx.fillStyle = '#7c8596';
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(0, baseR + 3);
+          ctx.lineTo(baseR + 7, -baseR * 0.35);
+          ctx.lineTo(baseR * 0.55, -baseR - 1);
+          ctx.lineTo(0, -baseR * 0.45);
+          ctx.lineTo(-baseR * 0.55, -baseR - 1);
+          ctx.lineTo(-baseR - 7, -baseR * 0.35);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffd54f';
+          ctx.beginPath();
+          ctx.arc(0, 1, 4, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (e.kind === 'red') {
+          ctx.fillStyle = '#e84393';
+          ctx.beginPath();
+          ctx.moveTo(0, baseR);
+          ctx.lineTo(baseR + 6, -baseR * 0.4);
+          ctx.lineTo(baseR * 0.45, -baseR);
+          ctx.lineTo(0, -baseR * 0.45);
+          ctx.lineTo(-baseR * 0.45, -baseR);
+          ctx.lineTo(-baseR - 6, -baseR * 0.4);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#ffd54f';
+          ctx.beginPath();
+          ctx.arc(0, 1, 4, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // purple
+          ctx.fillStyle = '#9b59b6';
+          ctx.beginPath();
+          ctx.moveTo(0, baseR);
+          ctx.lineTo(baseR + 5, -baseR * 0.4);
+          ctx.lineTo(baseR * 0.45, -baseR);
+          ctx.lineTo(0, -baseR * 0.45);
+          ctx.lineTo(-baseR * 0.45, -baseR);
+          ctx.lineTo(-baseR - 5, -baseR * 0.4);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#e0aaff';
+          ctx.beginPath();
+          ctx.arc(0, 1, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         if (e.hp < e.maxHp) {
           const bw = 26;
           ctx.fillStyle = 'rgba(0,0,0,0.6)';
-          ctx.fillRect(-bw / 2, -e.r - 9, bw, 4);
+          ctx.fillRect(-bw / 2, -baseR - 9, bw, 4);
           ctx.fillStyle = '#ff6b81';
-          ctx.fillRect(-bw / 2, -e.r - 9, bw * Math.max(0, e.hp / e.maxHp), 4);
+          ctx.fillRect(-bw / 2, -baseR - 9, bw * Math.max(0, e.hp / e.maxHp), 4);
         }
 
         ctx.restore();
