@@ -431,7 +431,7 @@
         <div class="tag">LEVEL 1 • GALAXY ATTACK</div>
         <h1>SKY SHOOTER</h1>
         <div class="rule-box">
-          🎯 <strong>CENTER &amp; PURPLE BULLET RULE:</strong> Your plane takes damage when hit by an enemy's <strong>CENTER BULLET</strong> or a <strong>PURPLE BULLET</strong>!
+          💥 <strong>CONTACT &amp; BOSS RULE:</strong> Waves 1–4 enemies hold their fire, but crashing into <strong>ANY ENEMY</strong> hurts you! Watch out for <strong>CENTER</strong> &amp; <strong>PURPLE BULLETS</strong> in Wave 5!
         </div>
         <ul class="tips">
           <li><span>Move:</span> Slide finger / drag anywhere or use WASD / Arrows.</li>
@@ -448,7 +448,7 @@
         <div class="tag">PAUSED</div>
         <h1>MISSION ON HOLD</h1>
         <p style="font-size:13px; color:#d6c5ff; margin: 12px 0 18px;">
-          Watch out for enemy <strong>center bullets</strong> and <strong>purple bullets</strong>!
+          Don't crash into enemies, and watch out for boss <strong>center</strong> &amp; <strong>purple bullets</strong>!
         </p>
         <button class="btn-primary" id="btn-resume">Resume</button>
       </div>
@@ -740,7 +740,6 @@
                 maxHp: (isHeavy ? 35 : 18) + waveNum * 6,
                 type: isHeavy ? 'wing' : 'scout',
                 phase: c * 0.7 + r * 1.1,
-                fireTimer: 1.1 + Math.random() * 1.8,
                 points: isHeavy ? 150 : 80,
                 goldDrop: isHeavy ? 15 : 8
               });
@@ -979,41 +978,45 @@
           }
         }
 
+        // Waves 1–4 enemies do not shoot bullets; colliding with them hurts the player
         for (let i = enemies.length - 1; i >= 0; i--) {
           const e = enemies[i];
           e.phase += dt * 2.2;
           e.x += (e.targetX + Math.sin(e.phase) * 14 - e.x) * Math.min(1, dt * 4.5);
           e.y += (e.targetY - e.y) * Math.min(1, dt * 4.5);
 
-          e.fireTimer -= dt;
-          if (e.fireTimer <= 0 && e.y > 40) {
-            const shootPurple = e.type === 'wing';
-            fireEnemyBullet(e.x, e.y + e.r, 185 + wave * 12, !shootPurple, shootPurple);
-            e.fireTimer = e.type === 'wing'
-              ? Math.max(1.5, 2.7 - wave * 0.18)
-              : Math.max(1.7, 3.1 - wave * 0.2);
+          let destroyed = false;
+
+          // Player-enemy collision
+          if (Math.hypot(e.x - player.x, e.y - player.y) < player.r * 0.72 + e.r) {
+            damagePlayer('ENEMY HIT!');
+            if (player.invulnTimer > 1.2) {
+              destroyed = true;
+              addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7'], 16, 0.9);
+            }
           }
 
-          let destroyed = false;
-          for (let j = playerBullets.length - 1; j >= 0; j--) {
-            const pb = playerBullets[j];
-            if (Math.hypot(pb.x - e.x, pb.y - e.y) < e.r + pb.r) {
-              e.hp -= pb.dmg;
-              playerBullets.splice(j, 1);
-              addExplosion(pb.x, pb.y, ['#ffffff', '#ffd54f'], 4, 0.55);
+          if (!destroyed) {
+            for (let j = playerBullets.length - 1; j >= 0; j--) {
+              const pb = playerBullets[j];
+              if (Math.hypot(pb.x - e.x, pb.y - e.y) < e.r + pb.r) {
+                e.hp -= pb.dmg;
+                playerBullets.splice(j, 1);
+                addExplosion(pb.x, pb.y, ['#ffffff', '#ffd54f'], 4, 0.55);
 
-              if (e.hp <= 0) {
-                destroyed = true;
-                kills += 1;
-                score += e.points;
-                gold += e.goldDrop;
-                sfxExplosion(false);
-                addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7', '#a29bfe'], 18, 1);
-                if (Math.random() < 0.28) {
-                  spawnPickup(e.x, e.y);
+                if (e.hp <= 0) {
+                  destroyed = true;
+                  kills += 1;
+                  score += e.points;
+                  gold += e.goldDrop;
+                  sfxExplosion(false);
+                  addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7', '#a29bfe'], 18, 1);
+                  if (Math.random() < 0.28) {
+                    spawnPickup(e.x, e.y);
+                  }
+                  updateHUD();
+                  break;
                 }
-                updateHUD();
-                break;
               }
             }
           }
@@ -1036,6 +1039,11 @@
               boss.x = width - 68;
               boss.moveDir = -1;
             }
+          }
+
+          // Player-boss collision
+          if (Math.hypot(boss.x - player.x, boss.y - player.y) < player.r * 0.72 + boss.r) {
+            damagePlayer('BOSS HIT!');
           }
 
           boss.patternTimer -= dt;
