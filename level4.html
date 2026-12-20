@@ -430,7 +430,7 @@
         <div class="tag">LEVEL 4 • SOLAR CITADEL</div>
         <h1>SKY SHOOTER</h1>
         <div class="rule-box">
-          🎯 <strong>CENTER &amp; PURPLE BULLET RULE:</strong> Your plane takes damage when hit by an enemy's <strong>CENTER BULLET</strong> or a <strong>PURPLE BULLET</strong>!
+          🎯 <strong>CRASH &amp; BULLET RULE:</strong> Crashing into <strong>ANY ENEMY or BOSS</strong> or getting hit by a <strong>CENTER</strong> or <strong>PURPLE BULLET</strong> hurts you!
         </div>
         <ul class="tips">
           <li><span>Move:</span> Slide finger / drag anywhere or use WASD / Arrows.</li>
@@ -447,7 +447,7 @@
         <div class="tag">PAUSED</div>
         <h1>MISSION ON HOLD</h1>
         <p style="font-size:13px; color:#d6c5ff; margin: 12px 0 18px;">
-          Watch out for enemy <strong>center bullets</strong> and <strong>purple bullets</strong>!
+          Avoid crashing into enemies or the boss, and watch out for <strong>center</strong> &amp; <strong>purple bullets</strong>!
         </p>
         <button class="btn-primary" id="btn-resume">Resume</button>
       </div>
@@ -590,10 +590,19 @@
 
       // Game State (3 enemy waves + Wave 4 Boss 1)
       const TOTAL_WAVES = 4;
+      const VOLLEY_INTERVAL = 5.0; // Waves 1 & 3 only: random 1 or 3 enemies shoot, then 5s cooldown
+      const WAVE2_ZIGZAG_DURATION = 6.0; // Each 6-enemy zigzag batch disappears after 6s coming down
+      const WAVE3_DRAG_DURATION = 1.5; // Snake-like dragging for 1.5s to form 6x4
+
       let state = 'start'; // 'start' | 'playing' | 'paused' | 'victory' | 'gameover'
       let wave = 1;
       let waveCleared = false;
       let waveTransitionTimer = 0;
+      let volleyTimer = 1.5;
+      let wave2BatchTimer = 0;
+      let wave2SpawnedSecondBatch = false;
+      let wave3DragTimer = 0;
+      let wave3Formed6x4 = false;
       let bannerTimeoutId = null;
       let score = 0;
       let gold = 0;
@@ -717,41 +726,186 @@
         updateHUD();
       }
 
+      function makeWaveEnemy({
+        kind,
+        x,
+        y,
+        targetX,
+        targetY,
+        scale = 1,
+        behavior = 'heart_spot',
+        phase = 0,
+        maxHp = 100,
+        lifetime = null,
+        dragPath = null,
+        points = 140,
+        goldDrop = 15
+      }) {
+        const baseRadius = kind === 'bug' ? 16 : kind === 'gray' ? 18 : kind === 'red' ? 17 : 15;
+        return {
+          kind,
+          x,
+          y,
+          targetX,
+          targetY,
+          r: Math.round(baseRadius * scale),
+          scale,
+          hp: maxHp,
+          maxHp,
+          behavior,
+          phase,
+          age: 0,
+          lifetime,
+          dragPath,
+          points,
+          goldDrop
+        };
+      }
+
+      // Wave 1: Orange bug-like enemies in heart + spot formation (all maxHp = 100)
+      function spawnWave1HeartAndSpots() {
+        const cx = width * 0.5;
+        const sx = width / 420;
+
+        const spotOffsets = [
+          [-118, 84, 0.98],
+          [-72, 84, 0.98],
+          [72, 84, 0.98],
+          [118, 84, 0.98],
+          [-126, 124, 0.94],
+          [126, 124, 0.94]
+        ];
+
+        spotOffsets.forEach(([ox, oy, sc], idx) => {
+          const tx = Math.max(26, Math.min(width - 26, cx + ox * sx));
+          enemies.push(makeWaveEnemy({
+            kind: 'bug',
+            x: cx + (idx - 2.5) * 28,
+            y: -34 - idx * 14,
+            targetX: tx,
+            targetY: oy,
+            scale: sc,
+            behavior: 'bug_spot',
+            phase: idx * 0.65,
+            maxHp: 100,
+            points: 150,
+            goldDrop: 16
+          }));
+        });
+
+        const totalHeart = 14;
+        for (let i = 0; i < totalHeart; i++) {
+          const t = (i / totalHeart) * Math.PI * 2;
+          const hx = 16 * Math.pow(Math.sin(t), 3);
+          const hy = -(
+            13 * Math.cos(t) -
+            5 * Math.cos(2 * t) -
+            2 * Math.cos(3 * t) -
+            Math.cos(4 * t)
+          );
+          const tx = Math.max(28, Math.min(width - 28, cx + hx * 5.6 * sx));
+          const ty = 152 + hy * 5.2;
+          enemies.push(makeWaveEnemy({
+            kind: 'bug',
+            x: cx + Math.sin(t) * 65,
+            y: -45 - (i % 4) * 18,
+            targetX: tx,
+            targetY: ty,
+            scale: 0.95,
+            behavior: 'heart_spot',
+            phase: i * 0.42,
+            maxHp: 100,
+            points: 160,
+            goldDrop: 18
+          }));
+        }
+      }
+
+      // Wave 2: 6 enemies zigzag down in 0.5s steps, then after 0.5s 6 purple enemies zigzag;
+      // each 2-action zigzag enemy disappears after 6s coming down (all maxHp = 100)
+      function spawnWave2ZigzagBatch(batchIndex) {
+        const isSecondBatch = batchIndex === 1;
+        for (let i = 0; i < 6; i++) {
+          const kind = isSecondBatch ? 'purple' : (i % 2 === 0 ? 'red' : 'purple');
+          const startX = width * (0.16 + ((i * 0.14 + (isSecondBatch ? 0.06 : 0)) % 0.68));
+          enemies.push(makeWaveEnemy({
+            kind,
+            x: startX,
+            y: -30 - i * 24,
+            targetX: startX,
+            targetY: 140 + i * 26,
+            scale: kind === 'red' ? 1.04 : 0.96,
+            behavior: 'half_sec_zigzag',
+            phase: i * 0.65 + (isSecondBatch ? 1.2 : 0),
+            maxHp: 100,
+            lifetime: WAVE2_ZIGZAG_DURATION,
+            points: kind === 'red' ? 140 : 120,
+            goldDrop: 15
+          }));
+        }
+      }
+
+      // Wave 3: 6x4 (24) purple and red enemies snake-dragging for 1.5s into spot without flipping (maxHp = 100)
+      function spawnWave3Snake6x4() {
+        const cols = 6;
+        const rows = 4;
+        const marginX = 36;
+        const usableW = width - marginX * 2;
+        const gapX = usableW / (cols - 1);
+        const startY = 98;
+        const gapY = 44;
+
+        let idx = 0;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const colInOrder = r % 2 === 0 ? c : (cols - 1 - c);
+            const tx = marginX + colInOrder * gapX;
+            const ty = startY + r * gapY;
+            const kind = (r + colInOrder) % 2 === 0 ? 'purple' : 'red';
+            const snakeOffset = idx * 0.065;
+
+            enemies.push(makeWaveEnemy({
+              kind,
+              x: width * 0.5,
+              y: -36 - idx * 10,
+              targetX: tx,
+              targetY: ty,
+              scale: kind === 'red' ? 1.02 : 0.95,
+              behavior: 'snake_to_6x4',
+              phase: idx * 0.35,
+              maxHp: 100,
+              dragPath: {
+                order: idx,
+                snakeOffset,
+                finalX: tx,
+                finalY: ty
+              },
+              points: kind === 'red' ? 160 : 140,
+              goldDrop: 18
+            }));
+            idx += 1;
+          }
+        }
+      }
+
       function spawnWave(waveNum) {
         enemies = [];
         waveCleared = false;
         boss = null;
+        volleyTimer = 1.4;
+        wave2BatchTimer = 0;
+        wave2SpawnedSecondBatch = false;
+        wave3DragTimer = 0;
+        wave3Formed6x4 = false;
 
-        if (waveNum < TOTAL_WAVES) {
-          const cols = 6;
-          const rows = waveNum >= 2 ? 4 : 3;
-          const marginX = 40;
-          const usableW = width - marginX * 2;
-          const gapX = usableW / Math.max(1, cols - 1);
-
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              const targetX = cols === 1 ? width * 0.5 : marginX + c * gapX;
-              const targetY = 98 + r * 46;
-              const isHeavy = r === 0 || r === 1 || (waveNum === 3 && r === 2);
-              enemies.push({
-                x: targetX + (c % 2 === 0 ? -110 : 110),
-                y: -45 - r * 45,
-                targetX,
-                targetY,
-                r: isHeavy ? 20 : 16,
-                hp: (isHeavy ? 52 : 28) + waveNum * 8,
-                maxHp: (isHeavy ? 52 : 28) + waveNum * 8,
-                type: isHeavy ? 'wing' : 'scout',
-                phase: c * 0.65 + r * 1.05,
-                fireTimer: 0.8 + Math.random() * 1.5,
-                points: isHeavy ? 200 : 120,
-                goldDrop: isHeavy ? 22 : 14
-              });
-            }
-          }
+        if (waveNum === 1) {
+          spawnWave1HeartAndSpots();
+        } else if (waveNum === 2) {
+          spawnWave2ZigzagBatch(0);
+        } else if (waveNum === 3) {
+          spawnWave3Snake6x4();
         } else {
-          // Boss 1 Wave (hp: 6000, maxHp: 6000)
+          // Wave 4: Boss 1 (hp: 6000, maxHp: 6000)
           showBanner('WARNING • BOSS WAVE', true, 2.0);
           boss = {
             name: 'Boss 1',
@@ -773,6 +927,24 @@
         updateHUD();
       }
 
+      // Waves 1 & 3 only: random 1 or 3 random enemies shoot a bullet, then 5s cooldown
+      function fireVolleyFromRandomEnemies() {
+        if (wave !== 1 && wave !== 3) return;
+        const shooters = enemies.filter((e) => e.y > 30 && e.y < height * 0.68);
+        if (shooters.length === 0) return;
+
+        const desiredCount = Math.random() < 0.5 ? 1 : 3;
+        const pool = [...shooters];
+        const count = Math.min(desiredCount, pool.length);
+
+        for (let i = 0; i < count; i++) {
+          const pickIdx = Math.floor(Math.random() * pool.length);
+          const shooter = pool.splice(pickIdx, 1)[0];
+          const isPurple = shooter.kind === 'purple' || shooter.kind === 'bug';
+          fireEnemyBullet(shooter.x, shooter.y + shooter.r, 0, 210 + wave * 12, !isPurple, isPurple);
+        }
+      }
+
       function fireEnemyBullet(originX, originY, vx, vy, isCenter = true, isPurple = false) {
         enemyBullets.push({
           x: originX,
@@ -792,7 +964,6 @@
       function triggerBossAttack(b) {
         const idx = b.patternIndex % 3;
         if (idx === 0) {
-          // Attack 1: twin angled streams from left & right wings
           for (let step = 0; step < 3; step++) {
             const delay = step * 0.14;
             b.burstQueue.push({
@@ -807,13 +978,11 @@
           }
           b.patternTimer = 1.45;
         } else if (idx === 1) {
-          // Attack 2: center 3-way fan burst
           fireEnemyBullet(b.x, b.y + 34, -95, 240, false, true);
           fireEnemyBullet(b.x, b.y + 36, 0, 260, true, false);
           fireEnemyBullet(b.x, b.y + 34, 95, 240, false, true);
           b.patternTimer = 1.25;
         } else {
-          // Attack 3: rapid center stream
           for (let step = 0; step < 4; step++) {
             b.burstQueue.push({
               delay: step * 0.12,
@@ -962,6 +1131,43 @@
         endScreen.classList.remove('hidden');
       }
 
+      function updateWave1To3Enemy(e, dt) {
+        e.age += dt;
+        e.phase += dt * 2.2;
+
+        if (e.behavior === 'bug_spot') {
+          const desiredX = e.targetX + Math.sin(e.phase * 1.1) * 9;
+          const desiredY = e.targetY + Math.cos(e.phase * 0.9) * 5;
+          e.x += (desiredX - e.x) * Math.min(1, dt * 4.5);
+          e.y += (desiredY - e.y) * Math.min(1, dt * 4.5);
+        } else if (e.behavior === 'heart_spot') {
+          const desiredX = e.targetX + Math.sin(e.phase) * 7;
+          const desiredY = e.targetY + Math.cos(e.phase * 1.2) * 5;
+          e.x += (desiredX - e.x) * Math.min(1, dt * 4.2);
+          e.y += (desiredY - e.y) * Math.min(1, dt * 4.2);
+        } else if (e.behavior === 'half_sec_zigzag') {
+          const zigStep = Math.floor(e.age / 0.5);
+          const dir = zigStep % 2 === 0 ? 1 : -1;
+          e.x += dir * 135 * dt;
+          e.x = Math.max(26, Math.min(width - 26, e.x));
+          e.y += 68 * dt;
+        } else if (e.behavior === 'snake_to_6x4') {
+          const progress = Math.min(1, wave3DragTimer / WAVE3_DRAG_DURATION);
+          const eased = 1 - Math.pow(1 - progress, 2);
+          const snakeWaveX = Math.sin(wave3DragTimer * 8.5 - e.dragPath.snakeOffset * 18) * (1 - eased) * 95;
+          const desiredX = width * 0.5 * (1 - eased) + e.dragPath.finalX * eased + snakeWaveX;
+          const desiredY = (-30 + e.dragPath.order * 12) * (1 - eased) + e.dragPath.finalY * eased;
+
+          if (!wave3Formed6x4) {
+            e.x += (desiredX - e.x) * Math.min(1, dt * 9);
+            e.y += (desiredY - e.y) * Math.min(1, dt * 9);
+          } else {
+            e.x += (e.dragPath.finalX + Math.sin(e.phase * 0.8) * 8 - e.x) * Math.min(1, dt * 5);
+            e.y += (e.dragPath.finalY - e.y) * Math.min(1, dt * 5);
+          }
+        }
+      }
+
       function update(dt) {
         for (const n of nebulae) {
           n.y += n.speed * dt;
@@ -998,6 +1204,29 @@
         if (player.rapidTimer > 0) player.rapidTimer = Math.max(0, player.rapidTimer - dt);
         if (player.shieldTimer > 0) player.shieldTimer = Math.max(0, player.shieldTimer - dt);
 
+        if (wave === 2 && !wave2SpawnedSecondBatch) {
+          wave2BatchTimer += dt;
+          if (wave2BatchTimer >= 0.5) {
+            wave2SpawnedSecondBatch = true;
+            spawnWave2ZigzagBatch(1);
+          }
+        }
+
+        if (wave === 3 && !wave3Formed6x4) {
+          wave3DragTimer += dt;
+          if (wave3DragTimer >= WAVE3_DRAG_DURATION) {
+            wave3Formed6x4 = true;
+          }
+        }
+
+        if (wave === 1 || wave === 3) {
+          volleyTimer -= dt;
+          if (volleyTimer <= 0) {
+            fireVolleyFromRandomEnemies();
+            volleyTimer = VOLLEY_INTERVAL;
+          }
+        }
+
         const moveSpeed = 320;
         let dx = 0;
         let dy = 0;
@@ -1032,39 +1261,45 @@
 
         for (let i = enemies.length - 1; i >= 0; i--) {
           const e = enemies[i];
-          e.phase += dt * 2.6;
-          e.x += (e.targetX + Math.sin(e.phase) * 18 - e.x) * Math.min(1, dt * 4.5);
-          e.y += (e.targetY - e.y) * Math.min(1, dt * 4.5);
+          updateWave1To3Enemy(e, dt);
 
-          e.fireTimer -= dt;
-          if (e.fireTimer <= 0 && e.y > 40) {
-            const shootPurple = e.type === 'wing';
-            fireEnemyBullet(e.x, e.y + e.r, 0, 205 + wave * 15, !shootPurple, shootPurple);
-            e.fireTimer = e.type === 'wing'
-              ? Math.max(1.25, 2.2 - wave * 0.2)
-              : Math.max(1.45, 2.6 - wave * 0.2);
+          if (e.lifetime !== null && e.age >= e.lifetime) {
+            enemies.splice(i, 1);
+            continue;
           }
 
           let destroyed = false;
-          for (let j = playerBullets.length - 1; j >= 0; j--) {
-            const pb = playerBullets[j];
-            if (Math.hypot(pb.x - e.x, pb.y - e.y) < e.r + pb.r) {
-              e.hp -= pb.dmg;
-              playerBullets.splice(j, 1);
-              addExplosion(pb.x, pb.y, ['#ffffff', '#ffd54f'], 4, 0.55);
 
-              if (e.hp <= 0) {
-                destroyed = true;
-                kills += 1;
-                score += e.points;
-                gold += e.goldDrop;
-                sfxExplosion(false);
-                addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7', '#a29bfe'], 18, 1);
-                if (Math.random() < 0.3) {
-                  spawnPickup(e.x, e.y);
+          if (Math.hypot(e.x - player.x, e.y - player.y) < player.r * 0.72 + e.r) {
+            const hadShield = player.shieldTimer > 0;
+            damagePlayer('CRASH HIT!');
+            if (player.invulnTimer > 1.2 || hadShield) {
+              destroyed = true;
+              addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7'], 16, 0.9);
+            }
+          }
+
+          if (!destroyed) {
+            for (let j = playerBullets.length - 1; j >= 0; j--) {
+              const pb = playerBullets[j];
+              if (Math.hypot(pb.x - e.x, pb.y - e.y) < e.r + pb.r) {
+                e.hp -= pb.dmg;
+                playerBullets.splice(j, 1);
+                addExplosion(pb.x, pb.y, ['#ffffff', '#ffd54f'], 4, 0.55);
+
+                if (e.hp <= 0) {
+                  destroyed = true;
+                  kills += 1;
+                  score += e.points;
+                  gold += e.goldDrop;
+                  sfxExplosion(false);
+                  addExplosion(e.x, e.y, ['#ff6b81', '#ffa502', '#ffeaa7', '#a29bfe'], 18, e.scale);
+                  if (Math.random() < 0.3) {
+                    spawnPickup(e.x, e.y);
+                  }
+                  updateHUD();
+                  break;
                 }
-                updateHUD();
-                break;
               }
             }
           }
@@ -1088,6 +1323,10 @@
               boss.x = width - 74;
               boss.moveDir = -1;
             }
+          }
+
+          if (Math.hypot(boss.x - player.x, boss.y - player.y) < player.r * 0.72 + boss.r) {
+            damagePlayer('BOSS HIT!');
           }
 
           if (boss.burstQueue.length > 0) {
@@ -1138,7 +1377,8 @@
           }
         }
 
-        if (wave < TOTAL_WAVES && enemies.length === 0 && !waveCleared) {
+        const wave2WaitingForSecondBatch = wave === 2 && !wave2SpawnedSecondBatch;
+        if (wave < TOTAL_WAVES && enemies.length === 0 && !wave2WaitingForSecondBatch && !waveCleared) {
           waveCleared = true;
           waveTransitionTimer = 1.25;
           spawnPickup(width * 0.5, 160, Math.random() < 0.5 ? 'weapon' : 'rapid');
@@ -1320,30 +1560,98 @@
       function drawEnemy(e) {
         ctx.save();
         ctx.translate(e.x, e.y);
+        ctx.scale(e.scale, e.scale);
 
-        const isWing = e.type === 'wing';
-        ctx.fillStyle = isWing ? '#9b59b6' : '#e84393';
-        ctx.beginPath();
-        ctx.moveTo(0, e.r);
-        ctx.lineTo(e.r + 6, -e.r * 0.4);
-        ctx.lineTo(e.r * 0.45, -e.r);
-        ctx.lineTo(0, -e.r * 0.45);
-        ctx.lineTo(-e.r * 0.45, -e.r);
-        ctx.lineTo(-e.r - 6, -e.r * 0.4);
-        ctx.closePath();
-        ctx.fill();
+        const baseR = 16;
+        if (e.kind === 'bug') {
+          ctx.strokeStyle = '#ff9f43';
+          ctx.lineWidth = 1.6;
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(side * 5, -10);
+            ctx.lineTo(side * 12, -19);
+            ctx.stroke();
 
-        ctx.fillStyle = '#ffd54f';
-        ctx.beginPath();
-        ctx.arc(0, 1, 4, 0, Math.PI * 2);
-        ctx.fill();
+            for (const ly of [-4, 2, 8]) {
+              ctx.beginPath();
+              ctx.moveTo(side * 9, ly);
+              ctx.lineTo(side * 16, ly + 3);
+              ctx.stroke();
+            }
+          }
+
+          ctx.fillStyle = '#ff7b00';
+          ctx.beginPath();
+          ctx.ellipse(0, 1, 10, 13, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffd54f';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          ctx.fillStyle = '#fff3b0';
+          ctx.beginPath();
+          ctx.arc(-4, -3, 2.3, 0, Math.PI * 2);
+          ctx.arc(4, -3, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (e.kind === 'gray') {
+          ctx.fillStyle = '#7c8596';
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(0, baseR + 3);
+          ctx.lineTo(baseR + 7, -baseR * 0.35);
+          ctx.lineTo(baseR * 0.55, -baseR - 1);
+          ctx.lineTo(0, -baseR * 0.45);
+          ctx.lineTo(-baseR * 0.55, -baseR - 1);
+          ctx.lineTo(-baseR - 7, -baseR * 0.35);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffd54f';
+          ctx.beginPath();
+          ctx.arc(0, 1, 4, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (e.kind === 'red') {
+          ctx.fillStyle = '#e84393';
+          ctx.beginPath();
+          ctx.moveTo(0, baseR);
+          ctx.lineTo(baseR + 6, -baseR * 0.4);
+          ctx.lineTo(baseR * 0.45, -baseR);
+          ctx.lineTo(0, -baseR * 0.45);
+          ctx.lineTo(-baseR * 0.45, -baseR);
+          ctx.lineTo(-baseR - 6, -baseR * 0.4);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#ffd54f';
+          ctx.beginPath();
+          ctx.arc(0, 1, 4, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#9b59b6';
+          ctx.beginPath();
+          ctx.moveTo(0, baseR);
+          ctx.lineTo(baseR + 5, -baseR * 0.4);
+          ctx.lineTo(baseR * 0.45, -baseR);
+          ctx.lineTo(0, -baseR * 0.45);
+          ctx.lineTo(-baseR * 0.45, -baseR);
+          ctx.lineTo(-baseR - 5, -baseR * 0.4);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#e0aaff';
+          ctx.beginPath();
+          ctx.arc(0, 1, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         if (e.hp < e.maxHp) {
           const bw = 26;
           ctx.fillStyle = 'rgba(0,0,0,0.6)';
-          ctx.fillRect(-bw / 2, -e.r - 9, bw, 4);
+          ctx.fillRect(-bw / 2, -baseR - 9, bw, 4);
           ctx.fillStyle = '#ff6b81';
-          ctx.fillRect(-bw / 2, -e.r - 9, bw * Math.max(0, e.hp / e.maxHp), 4);
+          ctx.fillRect(-bw / 2, -baseR - 9, bw * Math.max(0, e.hp / e.maxHp), 4);
         }
 
         ctx.restore();
@@ -1357,7 +1665,6 @@
 
         const finShift = Math.sin(b.wingPhase) * 3;
 
-        // Outer swept wings (royal blue & silver-gold trim)
         for (const side of [-1, 1]) {
           ctx.save();
           ctx.scale(side, 1);
@@ -1386,7 +1693,6 @@
           ctx.restore();
         }
 
-        // Central armored hull
         ctx.fillStyle = '#243b7a';
         ctx.beginPath();
         ctx.moveTo(0, -44);
@@ -1401,7 +1707,6 @@
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        // Crown / crest
         ctx.fillStyle = '#5cf7ff';
         ctx.beginPath();
         ctx.moveTo(0, -42);
@@ -1411,7 +1716,6 @@
         ctx.closePath();
         ctx.fill();
 
-        // Glowing core
         ctx.fillStyle = '#ff9f43';
         ctx.beginPath();
         ctx.arc(0, 4, 11, 0, Math.PI * 2);
